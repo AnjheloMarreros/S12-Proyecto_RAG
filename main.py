@@ -56,12 +56,15 @@ TIMEOUT_GEMINI = max(10, int(os.getenv("GEMINI_TIMEOUT_SECONDS", "45")))
 MAX_TOKENS_RESPUESTA = max(128, int(os.getenv("GEMINI_MAX_OUTPUT_TOKENS", "1024")))
 
 # Respuestas consistentes. Los modelos flash-lite usan un muestreo fijo (la librería
-# ignora "temperature"), así que lo que varía entre llamadas es la semilla aleatoria.
-# Con una semilla fija, la misma pregunta y el mismo contexto dan la misma respuesta
-# (Gemini lo garantiza "en lo posible"); la caché lo asegura dentro de la sesión.
+# ignora "temperature") y la semilla de Gemini solo se respeta "en lo posible": en
+# pruebas reales, 3 llamadas idénticas con la misma semilla cambiaron la redacción.
+# Por eso cada respuesta se guarda en un archivo y la misma consulta se responde
+# siempre igual, también tras reiniciar el programa.
 SEMILLA_GEMINI = int(os.getenv("GEMINI_SEED", "42"))
-MAX_CACHE_RESPUESTAS = max(0, int(os.getenv("RAG_CACHE_RESPUESTAS", "200")))  # 0 = sin caché
-CACHE_RESPUESTAS = OrderedDict()  # clave -> (respuesta, modelo)
+MAX_CACHE_RESPUESTAS = max(0, int(os.getenv("RAG_CACHE_RESPUESTAS", "500")))  # 0 = sin caché
+ARCHIVO_CACHE = os.getenv("RAG_CACHE_ARCHIVO", "cache_respuestas.json")
+CACHE_RESPUESTAS = OrderedDict()  # clave -> (respuesta, modelo); se carga del archivo al primer uso
+_CACHE_CARGADA = False
 
 MODELOS_ENFRIAMIENTO = {}
 
@@ -618,19 +621,56 @@ _LOCK_CACHE = threading.Lock()
 
 
 def clave_respuesta(pregunta, documentos_contexto):
-    """Identifica una consulta: pregunta normalizada + texto exacto de los fragmentos.
+    """Identifica una consulta: pregunta normalizada + texto exacto de los fragmentos
+    + configuración de generación (prompt, modelos, nivel de razonamiento y longitud).
 
-    "¿Qué es el TRASS?" y "que es el trass" comparten clave; si cambian los
-    fragmentos recuperados (p. ej. porque se actualizaron los PDF), la clave cambia.
+    "¿Qué es el TRASS?" y "que es el trass" comparten clave. Si cambian los fragmentos
+    recuperados (p. ej. porque se actualizaron los PDF) o la configuración de Gemini,
+    la clave cambia y la respuesta se vuelve a generar.
     """
-    h = hashlib.sha256(" ".join(tokenizar(pregunta)).encode("utf-8"))
+    configuracion = "|".join([SYSTEM_PROMPT, ",".join(MODELOS_GEMINI), NIVEL_PENSAMIENTO,
+                              str(MAX_TOKENS_RESPUESTA)])
+    h = hashlib.sha256(configuracion.encode("utf-8"))
+    h.update(b"\x00" + " ".join(tokenizar(pregunta)).encode("utf-8"))
     for documento in documentos_contexto:
         h.update(b"\x00" + documento.page_content.encode("utf-8"))
     return h.hexdigest()
 
 
+def _cargar_cache_del_archivo():
+    """Lee las respuestas guardadas (una sola vez; llamar con _LOCK_CACHE tomado)."""
+    global _CACHE_CARGADA
+    if _CACHE_CARGADA:
+        return
+    _CACHE_CARGADA = True
+    if MAX_CACHE_RESPUESTAS == 0 or not os.path.isfile(ARCHIVO_CACHE):
+        return
+    try:
+        with open(ARCHIVO_CACHE, encoding="utf-8") as archivo:
+            datos = json.load(archivo)
+        for clave, respuesta, modelo in datos.get("respuestas", [])[-MAX_CACHE_RESPUESTAS:]:
+            CACHE_RESPUESTAS[clave] = (respuesta, modelo)
+    except (OSError, ValueError, TypeError) as error:
+        print(f"[Aviso] No se pudo leer {ARCHIVO_CACHE}; se empieza con la caché vacía: {error}")
+
+
+def _guardar_cache_en_archivo():
+    """Escribe la caché de forma atómica (llamar con _LOCK_CACHE tomado)."""
+    temporal = ARCHIVO_CACHE + ".tmp"
+    try:
+        with open(temporal, "w", encoding="utf-8") as archivo:
+            json.dump({"version": 1, "respuestas": [[c, r, m] for c, (r, m) in CACHE_RESPUESTAS.items()]},
+                      archivo, ensure_ascii=False)
+        os.replace(temporal, ARCHIVO_CACHE)
+    except OSError as error:
+        print(f"[Aviso] No se pudo guardar {ARCHIVO_CACHE}: {error}")
+
+
 def leer_cache(clave):
+    if MAX_CACHE_RESPUESTAS == 0:
+        return None
     with _LOCK_CACHE:
+        _cargar_cache_del_archivo()
         if clave in CACHE_RESPUESTAS:
             CACHE_RESPUESTAS.move_to_end(clave)
             return CACHE_RESPUESTAS[clave]
@@ -641,10 +681,12 @@ def guardar_cache(clave, respuesta, modelo):
     if MAX_CACHE_RESPUESTAS == 0:
         return
     with _LOCK_CACHE:
+        _cargar_cache_del_archivo()
         CACHE_RESPUESTAS[clave] = (respuesta, modelo)
         CACHE_RESPUESTAS.move_to_end(clave)
         while len(CACHE_RESPUESTAS) > MAX_CACHE_RESPUESTAS:
             CACHE_RESPUESTAS.popitem(last=False)
+        _guardar_cache_en_archivo()
 
 
 def responder_con_fallback(cadenas_modelos, pregunta, documentos_contexto):
@@ -722,8 +764,7 @@ def generar_respuesta(cadenas_modelos, pregunta, documentos_contexto):
     return None, None, "Todos los modelos están en enfriamiento; intente en unos segundos."
 
 
-def crear_prompt():
-    system_prompt = (
+SYSTEM_PROMPT = (
         "Eres un asistente virtual especializado en derechos de usuarios de servicios básicos "
         "(agua y luz) y procedimientos de reclamos ante entidades reguladoras. "
         "Responde utilizando exclusivamente los fragmentos proporcionados como contexto. "
@@ -739,10 +780,12 @@ def crear_prompt():
         "Responde de forma clara, directa y estructurada, fundamentando las respuestas en la normativa "
         "aplicable y los procedimientos administrativos.\n\n"
         "Contexto:\n{context}"
-    )
+)
 
+
+def crear_prompt():
     prompt = ChatPromptTemplate.from_messages([
-        ("system", system_prompt),
+        ("system", SYSTEM_PROMPT),
         ("human", "{input}"),
     ])
     return prompt

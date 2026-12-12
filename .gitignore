@@ -12,6 +12,10 @@ ENV/
 .env
 .env.local
 .env.*.local
+# Copias de la configuración guardadas sin el punto inicial (contienen la clave)
+/env
+/env.txt
+/.env.txt
 !.env.example
 
 # Bytecode y cachés de Python
@@ -33,6 +37,10 @@ dist/
 
 # Base vectorial generada localmente (se reconstruye desde datos/ al iniciar)
 bd_vectorial/
+
+# Respuestas guardadas de Gemini (se regeneran solas si cambian los PDF o la configuración)
+cache_respuestas.json
+cache_respuestas.json.tmp
 
 # Modelos descargados localmente y cachés
 paraphrase-multilingual-MiniLM-L12-v2/
