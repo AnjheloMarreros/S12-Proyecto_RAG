@@ -3,17 +3,22 @@
 Para cada pregunta comprueba si una frase clave (tomada de los PDF de datos/) aparece
 en alguno de los fragmentos que recibiría el LLM.
 
-    python evaluar.py            -> resumen por pregunta
-    python evaluar.py -v         -> además muestra los fragmentos recuperados
+    python evaluar.py                -> resumen por pregunta (recuperación híbrida)
+    python evaluar.py -v             -> además muestra los fragmentos recuperados
+    python evaluar.py --modo densa   -> solo la búsqueda vectorial (FAISS)
+    python evaluar.py --modo lexica  -> solo la búsqueda léxica (IDF + sinónimos)
+
+Los modos densa y lexica anulan el peso de la otra búsqueda y la bonificación por
+entidad, para medir cuánto aporta cada mecanismo por separado frente a la fusión RRF.
 
 Métricas:
     Aciertos@K  preguntas cuya frase aparece en alguno de los K fragmentos (K = RAG_K)
     MRR         promedio de 1/posición del primer fragmento correcto (1.0 = siempre el primero)
 """
+import argparse
 import contextlib
 import io
 import os
-import sys
 import time
 
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
@@ -41,15 +46,31 @@ def como_tokens(texto):
     return " " + " ".join(rag.tokenizar(texto)) + " "
 
 
+MODOS = {
+    # modo: (peso búsqueda densa, peso búsqueda léxica, usar bonificación por entidad)
+    "hibrida": (rag.PESO_DENSO, rag.PESO_LEXICO, True),
+    "densa": (1.0, 0.0, False),
+    "lexica": (0.0, 1.0, False),
+}
+
+
 def main():
-    detallado = "-v" in sys.argv[1:]
+    parser = argparse.ArgumentParser(description="Evalúa la recuperación del asistente RAG.")
+    parser.add_argument("-v", action="store_true", dest="detallado", help="muestra los fragmentos recuperados")
+    parser.add_argument("--modo", choices=MODOS, default="hibrida", help="búsqueda a evaluar (por defecto: hibrida)")
+    args = parser.parse_args()
+    detallado = args.detallado
+
+    rag.PESO_DENSO, rag.PESO_LEXICO, con_bono = MODOS[args.modo]
+    if not con_bono:
+        rag.BONO_ENTIDAD_FUSION = 0.0
 
     inicio = time.perf_counter()
     with contextlib.redirect_stdout(io.StringIO()):
         vectorstore = rag.inicializar_base_conocimiento()
     corpus = rag.cargar_corpus(vectorstore)
     indice = rag.crear_indice_lexico(corpus)
-    print(f"Índice: {len(corpus)} fragmentos (carga {time.perf_counter() - inicio:.1f} s)\n")
+    print(f"Modo: {args.modo}   Índice: {len(corpus)} fragmentos (carga {time.perf_counter() - inicio:.1f} s)\n")
 
     aciertos, suma_rr, tiempos = 0, 0.0, []
     for pregunta, frase in PREGUNTAS:

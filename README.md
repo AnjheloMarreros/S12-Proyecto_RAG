@@ -91,7 +91,15 @@ el servidor a `claude_desktop_config.json` y reinicia la aplicación:
 }
 ```
 
-Para probarlo sin un cliente, el inspector oficial de MCP (requiere Node.js) abre una
+Para probarlo sin configurar ningún cliente, `probar_mcp.py` inicia el servidor por stdio
+con el SDK oficial, lista sus herramientas y llama a cada una (sin `GOOGLE_API_KEY`,
+`consultar_asistente` devuelve un error descriptivo; con la clave, muestra la respuesta):
+
+```powershell
+.venv\Scripts\python probar_mcp.py
+```
+
+También puedes usar el inspector oficial de MCP (requiere Node.js), que abre una
 interfaz web donde puedes llamar a cada herramienta:
 
 ```powershell
@@ -108,8 +116,13 @@ npx @modelcontextprotocol/inspector .venv\Scripts\python.exe servidor_mcp.py
 recuperados y reporta aciertos y MRR. No usa Gemini (no consume cuota).
 
 ```powershell
-python evaluar.py
+python evaluar.py                 # recuperación híbrida (la que usa el asistente)
+python evaluar.py --modo densa    # solo búsqueda vectorial
+python evaluar.py --modo lexica   # solo búsqueda léxica
+python evaluar.py -v              # muestra además los fragmentos recuperados
 ```
+
+Resultados actuales: híbrida 8/12 (MRR 0.58), solo densa 6/12 (0.38), solo léxica 6/12 (0.42).
 
 Ejecútalo después de cambiar la fragmentación, los sinónimos o los pesos de la búsqueda,
 para comprobar que el cambio mejora y no empeora los resultados.
@@ -133,6 +146,7 @@ app_web.py       Interfaz web (Flask)
 iniciar.py       Lanzador: servidor + navegador
 evaluar.py       Evaluación de la recuperación
 servidor_mcp.py  Servidor MCP (herramientas para Claude y otros clientes MCP)
+probar_mcp.py    Prueba del servidor MCP con un cliente MCP real
 templates/       Páginas HTML
 datos/           PDF de la base de conocimiento
 AsistenteRAG.spec, construir_exe.bat   Empaquetado con PyInstaller
