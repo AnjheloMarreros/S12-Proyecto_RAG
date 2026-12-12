@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block meta %}{% if not motor.error %}<meta http-equiv="refresh" content="3">{% endif %}{% endblock %}
+{% block cuerpo %}
+<div class="contenedor"><div class="principal centro">
+  <h1>Asistente de Reclamos</h1>
+  {% if motor.error %}
+    <p class="error"><b>No se pudo iniciar el asistente.</b></p>
+    <p class="meta">{{ motor.error }}</p>
+    <p class="meta">Verifique que bd_vectorial, datos y .env (con GOOGLE_API_KEY) estén junto al programa y que haya internet.</p>
+  {% else %}
+    <p>Cargando, por favor espere...</p>
+    <div class="barra"><div></div></div>
+    <p class="meta">{{ motor.estado }}<br>La primera vez puede tardar 1 o 2 minutos.</p>
+  {% endif %}
+</div></div>
+{% endblock %}

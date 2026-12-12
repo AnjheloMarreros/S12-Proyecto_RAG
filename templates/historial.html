@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block cuerpo %}
+<div class="contenedor"><div class="principal">
+  <h1>Historial</h1>
+  {% if motor.historial %}
+  <table>
+    <tr><th>Hora</th><th>Pregunta</th><th>Modelo</th><th>Tiempo</th></tr>
+    {% for h in motor.historial %}
+    <tr><td>{{ h.hora }}</td><td>{{ h.pregunta }}</td><td>{{ h.modelo or "error" }}</td><td>{{ h.segundos }} s</td></tr>
+    {% endfor %}
+  </table>
+  <p><a class="btn btn-rojo" style="margin:0" href="{{ url_for('limpiar') }}">Borrar historial</a></p>
+  {% else %}
+  <p class="centro meta">Todavía no hay consultas.</p>
+  {% endif %}
+</div></div>
+{% endblock %}

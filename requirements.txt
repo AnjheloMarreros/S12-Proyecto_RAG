@@ -1,0 +1,16 @@
+# Motor RAG (versiones del entorno del proyecto)
+langchain==1.5.1
+langchain-classic==1.0.8
+langchain-community==0.4.2
+langchain-core==1.8.3
+langchain-google-genai==4.5.0
+langchain-huggingface==1.2.3
+langchain-text-splitters==1.1.3
+sentence-transformers==6.3.0
+faiss-cpu==1.16.0
+pypdf==7.1.1
+python-dotenv==1.2.4
+# Interfaz web y ejecutable
+flask
+waitress
+pyinstaller

@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+{% block meta %}{% endblock %}
+<title>Asistente de Reclamos - Agua y Luz</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #FFFAF9; color: #212529;
+         font-family: "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; font-size: 15px; }
+  nav { background: #343A40; height: 48px; display: flex; align-items: center; padding: 0 24px; }
+  nav a { color: rgba(255,255,255,.55); text-decoration: none; margin-right: 16px; font-size: 15px; }
+  nav a:hover, nav a.activo { color: #fff; }
+  nav .der { margin-left: auto; }
+  .btn-nav { color: #fff; border: 1px solid #fff; border-radius: 4px; padding: 5px 9px; font-size: 13px; margin: 0 0 0 8px; }
+  .contenedor { max-width: 1330px; margin: 0 auto; padding: 16px 24px; display: flex; gap: 32px; }
+  .principal { flex: 1; min-width: 0; }
+  .lateral { width: 310px; }
+  h1 { text-align: center; font-size: 36px; font-weight: 600; margin: 4px 0 20px; }
+  h2 { font-size: 20px; font-weight: 600; margin: 24px 0 10px; }
+  .btn { display: inline-block; border: 1px solid transparent; border-radius: 4px; cursor: pointer;
+         font-family: inherit; text-decoration: none; }
+  .btn-azul { background: #007BFF; color: #fff; font-size: 19px; padding: 9px 17px; }
+  .btn-azul:hover { background: #0069D9; }
+  .btn-azul:disabled { opacity: .6; cursor: default; }
+  .btn-rojo { background: #E4777F; color: #fff; font-size: 12px; padding: 5px 7px; vertical-align: middle; margin-left: 6px; }
+  .btn-borde { background: transparent; border-color: #888; color: #6C757D; font-size: 13px; padding: 5px 8px; }
+  .btn-borde:hover { background: #6C757D; color: #fff; }
+  textarea { width: 100%; height: 300px; border: 1px solid #333; padding: 8px; resize: vertical;
+             font-family: inherit; font-size: 16px; }
+  .fila { display: flex; justify-content: space-between; margin: 6px 0 22px; }
+  .atajos div { margin-bottom: 9px; }
+  kbd { display: inline-block; border: 1px solid #999; border-radius: 3px; padding: 2px 5px;
+        font-family: inherit; font-size: 13px; margin-right: 5px; background: #fff; min-width: 22px; text-align: center; }
+  .tarjeta { background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: 20px 24px; min-height: 420px; font-size: 16px; line-height: 1.5; }
+  .vacio { color: #999; text-align: center; padding-top: 160px; font-size: 20px; }
+  .meta { color: #6C757D; font-size: 13px; margin-top: 8px; }
+  .error { color: #C0392B; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; background: #fff; }
+  th, td { border: 1px solid #ddd; padding: 6px 8px; text-align: left; vertical-align: top; }
+  th { background: #f2f2f2; font-weight: 600; }
+  td.c { text-align: center; }
+  .extracto { color: #666; font-size: 12px; }
+  .centro { text-align: center; }
+  .barra { width: 260px; height: 6px; background: #e9ecef; border-radius: 3px; margin: 20px auto; overflow: hidden; }
+  .barra div { width: 40%; height: 100%; background: #007BFF; animation: mover 1.2s infinite linear; }
+  @keyframes mover { from { margin-left: -40%; } to { margin-left: 100%; } }
+</style>
+</head>
+<body>
+<nav>
+  {% set p = request.endpoint %}
+  <a href="{{ url_for('inicio') }}" class="{{ 'activo' if p == 'inicio' }}">Consultar</a>
+  <a href="{{ url_for('historial') }}" class="{{ 'activo' if p == 'historial' }}">Historial</a>
+  <a href="{{ url_for('fuentes') }}" class="{{ 'activo' if p == 'fuentes' }}">Fuentes</a>
+  <a href="{{ url_for('acerca') }}" class="{{ 'activo' if p == 'acerca' }}">Acerca de</a>
+  <span class="der">
+    <a class="btn-nav" href="#" onclick="document.documentElement.requestFullscreen(); return false;">Pantalla completa</a>
+    <span class="btn-nav" style="cursor:default">{% if motor.listo %}En línea{% elif motor.error %}Error{% else %}Cargando...{% endif %}</span>
+  </span>
+</nav>
+{% block cuerpo %}{% endblock %}
+</body>
+</html>

@@ -1,0 +1,40 @@
+ASISTENTE RAG - RECLAMOS DE SERVICIOS BASICOS (AGUA Y LUZ)
+==========================================================
+
+ARCHIVOS NUEVOS
+  app_web.py          Interfaz web (Flask). Reutiliza el motor de main.py.
+  iniciar.py          Lanzador: levanta el servidor y abre el navegador.
+  templates\        Paginas HTML de la interfaz.
+  AsistenteRAG.spec   Configuracion de PyInstaller para el .exe.
+  construir_exe.bat   Genera el ejecutable en dist\AsistenteRAG\
+  ejecutar_web.bat    Abre la interfaz sin compilar (para probar rapido).
+  requirements.txt    Dependencias.
+
+CAMBIOS EN main.py (el modo consola sigue funcionando igual)
+  + generar_respuesta(): igual que responder_con_fallback pero devuelve
+    el texto en vez de imprimirlo (lo usa la web).
+  + crear_prompt(): el system prompt se movio a una funcion reutilizable.
+  * Se corrigio "\\n\\n" -> "\n\n" al final del system prompt.
+
+PROBAR LA WEB (sin compilar)
+  Doble clic en ejecutar_web.bat  ->  se abre http://127.0.0.1:5000
+
+GENERAR EL EJECUTABLE (Windows)
+  1. Doble clic en construir_exe.bat (usa el .venv del proyecto si existe).
+  2. Resultado: dist\AsistenteRAG\AsistenteRAG.exe
+     La carpeta debe contener tambien: bd_vectorial\, datos\, .env
+     y la carpeta del modelo de embeddings (el .bat las copia solo).
+  3. Para entregar/compartir: comprimir la carpeta dist\AsistenteRAG completa.
+     Pesa ~1-2 GB por PyTorch; es normal.
+
+USO DEL EJECUTABLE
+  Doble clic en AsistenteRAG.exe -> se abre una ventana negra (servidor)
+  y el navegador con la pagina. Cerrar la ventana negra apaga el asistente.
+  Requiere internet para Gemini. La API key va en el archivo .env.
+
+PAGINAS
+  Inicio      Consulta, respuesta del LLM y tabla de fragmentos recuperados
+              (documento, pagina, rango denso, rango lexico, entidad).
+  Historial   Consultas de la sesion con modelo y tiempo.
+  Fuentes     Lista de PDFs indexados (se pueden abrir).
+  Acerca de   Configuracion de la arquitectura RAG.

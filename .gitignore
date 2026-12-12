@@ -1,0 +1,55 @@
+# ============================================================
+# .gitignore - Proyecto RAG (Python + Flask + FAISS + PyInstaller)
+# ============================================================
+
+# Entornos virtuales de Python
+.venv/
+venv/
+env/
+ENV/
+
+# Variables de entorno y claves privadas (API keys, etc.)
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Bytecode y cachés de Python
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Artefactos de compilación / PyInstaller (AsistenteRAG.spec sí se conserva)
+build/
+dist/
+*.egg-info/
+.eggs/
+*.egg
+*.manifest
+
+# Base vectorial generada localmente (se reconstruye desde datos/ al iniciar)
+bd_vectorial/
+
+# Modelos descargados localmente y cachés
+paraphrase-multilingual-MiniLM-L12-v2/
+.cache/
+
+# Logs y archivos temporales
+*.log
+*.tmp
+*.bak
+
+# Editores / IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Archivos del sistema operativo (Windows / macOS)
+Thumbs.db
+desktop.ini
+.DS_Store

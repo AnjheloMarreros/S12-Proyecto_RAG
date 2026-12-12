@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block cuerpo %}
+<div class="contenedor"><div class="principal">
+  <h1>Acerca de</h1>
+  <p>Asistente RAG que orienta a los ciudadanos de Trujillo sobre reclamos de agua (SEDALIB / SUNASS) y luz (HIDRANDINA / OSINERGMIN).</p>
+  <table>
+    <tr><th style="width:35%">Componente</th><th>Configuración</th></tr>
+    <tr><td>Carga de documentos</td><td>DirectoryLoader + PyPDFLoader</td></tr>
+    <tr><td>Fragmentación</td><td>RecursiveCharacterTextSplitter (1000 / 200)</td></tr>
+    <tr><td>Embeddings</td><td>paraphrase-multilingual-MiniLM-L12-v2</td></tr>
+    <tr><td>Base vectorial</td><td>FAISS</td></tr>
+    <tr><td>Recuperación</td><td>Híbrida: densa (K={{ rag.K_DENSO }}) + léxica (K={{ rag.K_LEXICO }}), fusión RRF</td></tr>
+    <tr><td>Fragmentos al LLM</td><td>{{ rag.K_CONTEXTO }}</td></tr>
+    <tr><td>Generación</td><td>{{ rag.MODELOS_GEMINI|join(", ") }}</td></tr>
+  </table>
+  <p class="meta">Las respuestas son orientativas y no reemplazan asesoría legal.</p>
+</div></div>
+{% endblock %}

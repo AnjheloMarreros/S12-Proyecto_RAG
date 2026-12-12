@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block cuerpo %}
+<div class="contenedor"><div class="principal">
+  <h1>Fuentes</h1>
+  <table>
+    <tr><th>#</th><th>Documento</th><th>Tamaño</th></tr>
+    {% for a in archivos %}
+    <tr><td class="c">{{ loop.index }}</td><td><a href="{{ url_for('ver_pdf', nombre=a.nombre) }}" target="_blank">{{ a.nombre }}</a></td><td>{{ a.kb }} KB</td></tr>
+    {% else %}
+    <tr><td colspan="3">No se encontró la carpeta datos/.</td></tr>
+    {% endfor %}
+  </table>
+</div></div>
+{% endblock %}
