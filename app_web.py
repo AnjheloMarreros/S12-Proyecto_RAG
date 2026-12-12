@@ -54,8 +54,7 @@ class Motor:
         self.estado = "Iniciando..."
         self.vectorstore = None
         self.corpus = None
-        self.tokens = None
-        self.idf = None
+        self.indice_lexico = None
         self.cadenas = None
         self.historial = []      # consultas de esta sesión
         self.visitas = 0
@@ -67,7 +66,7 @@ class Motor:
             self.vectorstore = rag.inicializar_base_conocimiento()
             self.estado = "Construyendo índice léxico..."
             self.corpus = rag.cargar_corpus(self.vectorstore)
-            self.tokens, self.idf = rag.crear_indice_lexico(self.corpus)
+            self.indice_lexico = rag.crear_indice_lexico(self.corpus)
             self.estado = "Preparando modelos Gemini..."
             self.cadenas = rag.crear_cadenas_modelos(rag.crear_prompt())
             self.estado = "Listo"
@@ -80,7 +79,7 @@ class Motor:
         inicio = perf_counter()
         with self.lock:
             docs, diag = rag.recuperar_documentos_hibrido(
-                self.vectorstore, self.corpus, self.tokens, self.idf, pregunta
+                self.vectorstore, self.corpus, self.indice_lexico, pregunta
             )
         fragmentos = []
         for d in diag:
