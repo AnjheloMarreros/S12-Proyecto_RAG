@@ -304,7 +304,9 @@ def puntuar_documento_lexico(consulta, texto_documento, tokens_documento, idf):
     return puntuacion
 
 
-def recuperar_documentos_hibrido(vectorstore, documentos_corpus, indice_lexico, pregunta):
+def recuperar_documentos_hibrido(vectorstore, documentos_corpus, indice_lexico, pregunta, k=None):
+    """Devuelve los k mejores fragmentos (por defecto K_CONTEXTO) y su diagnóstico."""
+    k = K_CONTEXTO if k is None else max(1, int(k))
     resultados_densos = []
     try:
         resultados_densos = vectorstore.similarity_search(pregunta, k=K_DENSO)
@@ -352,7 +354,7 @@ def recuperar_documentos_hibrido(vectorstore, documentos_corpus, indice_lexico, 
         puntuaciones_fusionadas,
         key=lambda indice: puntuaciones_fusionadas[indice],
         reverse=True,
-    )[:K_CONTEXTO]
+    )[:k]
 
     documentos_recuperados = [documentos_corpus[i] for i in indices_ordenados]
     diagnostico = []

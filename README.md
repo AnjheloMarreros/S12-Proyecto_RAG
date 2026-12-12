@@ -53,6 +53,55 @@ FAISS; las siguientes cargan el índice guardado.
 
 En la web, la tecla **D** muestra los fragmentos recuperados para cada respuesta.
 
+## Servidor MCP
+
+`servidor_mcp.py` expone la base de conocimiento como un servidor
+[MCP](https://modelcontextprotocol.io) (transporte stdio), para que Claude Desktop,
+Claude Code u otro cliente MCP la consulte directamente.
+
+| Herramienta | Qué hace | ¿Necesita Gemini? |
+|---|---|---|
+| `buscar_normativa(pregunta, k=5)` | Devuelve los `k` fragmentos más relevantes (1–10) con documento y página. El modelo del cliente redacta la respuesta y cita las fuentes. | No |
+| `listar_fuentes()` | Lista los PDF de `datos/` y si están indexados. | No |
+| `consultar_asistente(pregunta)` | Respuesta completa del asistente generada con Gemini, más sus fuentes. | Sí (`GOOGLE_API_KEY` en `.env`) |
+
+Todas son de solo lectura. El índice se carga en segundo plano al arrancar
+(~15 s); la primera búsqueda espera a que termine y las siguientes tardan ~50 ms.
+
+En la configuración usa **rutas absolutas** al Python del `.venv` y a `servidor_mcp.py`
+(cambia `C:\ruta\a\S12-Proyecto_RAG` por la carpeta del proyecto).
+
+**Claude Code** (desde cualquier terminal):
+
+```powershell
+claude mcp add asistente-reclamos -- C:\ruta\a\S12-Proyecto_RAG\.venv\Scripts\python.exe C:\ruta\a\S12-Proyecto_RAG\servidor_mcp.py
+```
+
+**Claude Desktop**: en *Configuración → Desarrollador → Editar configuración*, agrega
+el servidor a `claude_desktop_config.json` y reinicia la aplicación:
+
+```json
+{
+  "mcpServers": {
+    "asistente-reclamos": {
+      "command": "C:\\ruta\\a\\S12-Proyecto_RAG\\.venv\\Scripts\\python.exe",
+      "args": ["C:\\ruta\\a\\S12-Proyecto_RAG\\servidor_mcp.py"]
+    }
+  }
+}
+```
+
+Para probarlo sin un cliente, el inspector oficial de MCP (requiere Node.js) abre una
+interfaz web donde puedes llamar a cada herramienta:
+
+```powershell
+npx @modelcontextprotocol/inspector .venv\Scripts\python.exe servidor_mcp.py
+```
+
+> Nota para quien modifique el servidor: con stdio, la salida estándar es el canal del
+> protocolo. No uses `print()` hacia stdout en `servidor_mcp.py` (usa `file=sys.stderr`);
+> los `print` de `main.py` ya se redirigen a stderr.
+
 ## Evaluar la recuperación
 
 `evaluar.py` hace 12 preguntas con una frase que debe aparecer en los fragmentos
@@ -83,6 +132,7 @@ main.py          Motor RAG y modo consola
 app_web.py       Interfaz web (Flask)
 iniciar.py       Lanzador: servidor + navegador
 evaluar.py       Evaluación de la recuperación
+servidor_mcp.py  Servidor MCP (herramientas para Claude y otros clientes MCP)
 templates/       Páginas HTML
 datos/           PDF de la base de conocimiento
 AsistenteRAG.spec, construir_exe.bat   Empaquetado con PyInstaller
