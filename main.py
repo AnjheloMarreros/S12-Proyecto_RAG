@@ -5,7 +5,8 @@ import os
 import re
 import time
 import unicodedata
-from collections import Counter
+import threading
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from time import perf_counter
 from dotenv import load_dotenv
@@ -53,6 +54,14 @@ K_LEXICO = max(10, int(os.getenv("RAG_LEXICAL_K", "20")))
 NIVEL_PENSAMIENTO = os.getenv("GEMINI_THINKING_LEVEL", "low").strip().lower()
 TIMEOUT_GEMINI = max(10, int(os.getenv("GEMINI_TIMEOUT_SECONDS", "45")))
 MAX_TOKENS_RESPUESTA = max(128, int(os.getenv("GEMINI_MAX_OUTPUT_TOKENS", "1024")))
+
+# Respuestas consistentes. Los modelos flash-lite usan un muestreo fijo (la librería
+# ignora "temperature"), así que lo que varía entre llamadas es la semilla aleatoria.
+# Con una semilla fija, la misma pregunta y el mismo contexto dan la misma respuesta
+# (Gemini lo garantiza "en lo posible"); la caché lo asegura dentro de la sesión.
+SEMILLA_GEMINI = int(os.getenv("GEMINI_SEED", "42"))
+MAX_CACHE_RESPUESTAS = max(0, int(os.getenv("RAG_CACHE_RESPUESTAS", "200")))  # 0 = sin caché
+CACHE_RESPUESTAS = OrderedDict()  # clave -> (respuesta, modelo)
 
 MODELOS_ENFRIAMIENTO = {}
 
@@ -446,14 +455,26 @@ def guardar_huella(huella):
         json.dump(huella, archivo, ensure_ascii=False, indent=2)
 
 
+def cargar_embeddings():
+    """Carga el modelo de embeddings, primero desde el disco y sin conexión.
+
+    Si el modelo ya fue descargado, no se consulta huggingface.co en cada arranque
+    (ahorra tiempo y permite usar el asistente sin internet para la búsqueda).
+    Solo la primera vez, cuando no está en disco, se descarga.
+    """
+    # Vectores de longitud 1: la distancia L2 de FAISS equivale a usar similitud coseno.
+    opciones = dict(model_name=MODELO_EMBEDDINGS, encode_kwargs={"normalize_embeddings": True})
+    try:
+        return HuggingFaceEmbeddings(**opciones, model_kwargs={"local_files_only": True})
+    except Exception:
+        print("Descargando el modelo de embeddings (solo la primera vez)...")
+        return HuggingFaceEmbeddings(**opciones)
+
+
 def inicializar_base_conocimiento():
     """Carga FAISS si está al día con los PDF; si no, procesa los PDF y crea el índice."""
     print("Inicializando modelo de embeddings...")
-    embeddings = HuggingFaceEmbeddings(
-        model_name=MODELO_EMBEDDINGS,
-        # Vectores de longitud 1: la distancia L2 de FAISS equivale a usar similitud coseno.
-        encode_kwargs={"normalize_embeddings": True},
-    )
+    embeddings = cargar_embeddings()
 
     existe_indice = os.path.isfile(os.path.join(CARPETA_DB_VC, "index.faiss"))
 
@@ -524,6 +545,7 @@ def crear_cadenas_modelos(prompt):
                 max_retries=1,
                 timeout=TIMEOUT_GEMINI,
                 max_output_tokens=MAX_TOKENS_RESPUESTA,
+                seed=SEMILLA_GEMINI,  # misma pregunta + mismo contexto -> misma respuesta
             )
             cadenas[nombre_modelo] = create_stuff_documents_chain(llm, prompt)
         except Exception as error:
@@ -592,9 +614,50 @@ def clasificar_error(error):
     return False, 0, "error no recuperable"
 
 
+_LOCK_CACHE = threading.Lock()
+
+
+def clave_respuesta(pregunta, documentos_contexto):
+    """Identifica una consulta: pregunta normalizada + texto exacto de los fragmentos.
+
+    "¿Qué es el TRASS?" y "que es el trass" comparten clave; si cambian los
+    fragmentos recuperados (p. ej. porque se actualizaron los PDF), la clave cambia.
+    """
+    h = hashlib.sha256(" ".join(tokenizar(pregunta)).encode("utf-8"))
+    for documento in documentos_contexto:
+        h.update(b"\x00" + documento.page_content.encode("utf-8"))
+    return h.hexdigest()
+
+
+def leer_cache(clave):
+    with _LOCK_CACHE:
+        if clave in CACHE_RESPUESTAS:
+            CACHE_RESPUESTAS.move_to_end(clave)
+            return CACHE_RESPUESTAS[clave]
+    return None
+
+
+def guardar_cache(clave, respuesta, modelo):
+    if MAX_CACHE_RESPUESTAS == 0:
+        return
+    with _LOCK_CACHE:
+        CACHE_RESPUESTAS[clave] = (respuesta, modelo)
+        CACHE_RESPUESTAS.move_to_end(clave)
+        while len(CACHE_RESPUESTAS) > MAX_CACHE_RESPUESTAS:
+            CACHE_RESPUESTAS.popitem(last=False)
+
+
 def responder_con_fallback(cadenas_modelos, pregunta, documentos_contexto):
     """Prueba modelos disponibles, evitando los que ya fallaron en esta sesión."""
     ultimo_error = None
+
+    clave = clave_respuesta(pregunta, documentos_contexto)
+    guardada = leer_cache(clave)
+    if guardada:
+        respuesta, nombre_modelo = guardada
+        print(f"\nAsistente SERVICIOS BASICOS [{nombre_modelo}] (misma consulta: se repite la respuesta):")
+        print(respuesta)
+        return True
 
     for nombre_modelo, cadena in cadenas_modelos.items():
         ahora = time.monotonic()
@@ -609,6 +672,7 @@ def responder_con_fallback(cadenas_modelos, pregunta, documentos_contexto):
                 "input": pregunta,
                 "context": documentos_contexto,
             })
+            guardar_cache(clave, str(respuesta), nombre_modelo)
             print(f"\nAsistente SERVICIOS BASICOS [{nombre_modelo}]:")
             print(respuesta)
             return True
@@ -632,14 +696,21 @@ def responder_con_fallback(cadenas_modelos, pregunta, documentos_contexto):
 
 def generar_respuesta(cadenas_modelos, pregunta, documentos_contexto):
     """Igual que responder_con_fallback, pero devuelve el resultado en lugar de imprimirlo.
-    Lo usa la interfaz web (app_web.py). Retorna (texto, modelo, error)."""
+    Lo usan la interfaz web (app_web.py) y el servidor MCP. Retorna (texto, modelo, error).
+    Si la misma consulta ya se respondió en esta sesión, devuelve esa respuesta."""
     ultimo_error = None
+    clave = clave_respuesta(pregunta, documentos_contexto)
+    guardada = leer_cache(clave)
+    if guardada:
+        respuesta, nombre_modelo = guardada
+        return respuesta, f"{nombre_modelo} (respuesta repetida)", None
     for nombre_modelo, cadena in cadenas_modelos.items():
         if MODELOS_ENFRIAMIENTO.get(nombre_modelo, 0) > time.monotonic():
             continue
         try:
-            respuesta = cadena.invoke({"input": pregunta, "context": documentos_contexto})
-            return str(respuesta), nombre_modelo, None
+            respuesta = str(cadena.invoke({"input": pregunta, "context": documentos_contexto}))
+            guardar_cache(clave, respuesta, nombre_modelo)
+            return respuesta, nombre_modelo, None
         except Exception as error:
             ultimo_error = error
             recuperable, enfriamiento, motivo = clasificar_error(error)
@@ -678,18 +749,39 @@ def crear_prompt():
 
 
 def iniciar_asistente():
-    vectorstore = inicializar_base_conocimiento()
+    # La carga (modelo de embeddings + FAISS, ~15-20 s) se hace en segundo plano:
+    # el usuario puede ir escribiendo su primera consulta mientras tanto.
+    motor = {}
 
-    documentos_corpus = cargar_corpus(vectorstore)
-    indice_lexico = crear_indice_lexico(documentos_corpus)
+    def cargar():
+        try:
+            try:  # las barras de progreso de transformers se mezclarían con lo que escribe el usuario
+                from transformers.utils import logging as registro_transformers
+                registro_transformers.disable_progress_bar()
+                registro_transformers.set_verbosity_error()
+            except Exception:
+                pass
+            inicio = perf_counter()
+            vectorstore = inicializar_base_conocimiento()
+            documentos_corpus = cargar_corpus(vectorstore)
+            motor.update(
+                vectorstore=vectorstore,
+                documentos_corpus=documentos_corpus,
+                indice_lexico=crear_indice_lexico(documentos_corpus),
+                cadenas_modelos=crear_cadenas_modelos(crear_prompt()),
+                segundos=perf_counter() - inicio,
+            )
+        except Exception as error:
+            motor["error"] = error
 
-    prompt = crear_prompt()
-    cadenas_modelos = crear_cadenas_modelos(prompt)
+    hilo_carga = threading.Thread(target=cargar, daemon=True)
+    hilo_carga.start()
 
     print("\n" + "=" * 60)
     print(" ASISTENTE DE CONSULTAS DE SERVICIOS BASICOS - AGUA Y LUZ ".center(60, "="))
     print("=" * 60)
-    print("Escribe 'salir' para finalizar.\n")
+    print("Escribe 'salir' para finalizar.")
+    print("(La base de conocimiento se carga en segundo plano: ya puedes escribir tu consulta.)\n")
 
     while True:
         pregunta = input("\nRealizar consulta: ").strip()
@@ -699,6 +791,16 @@ def iniciar_asistente():
             break
         if not pregunta:
             continue
+
+        if hilo_carga.is_alive():
+            print("\nTerminando de cargar la base de conocimiento...")
+            hilo_carga.join()
+        if "error" in motor:
+            raise motor["error"]
+        vectorstore = motor["vectorstore"]
+        documentos_corpus = motor["documentos_corpus"]
+        indice_lexico = motor["indice_lexico"]
+        cadenas_modelos = motor["cadenas_modelos"]
 
         inicio_total = perf_counter()
         try:

@@ -138,6 +138,18 @@ reconstruye `bd_vectorial/` automáticamente. Los PDF deben tener texto seleccio
 Ver `.env.example`: número de fragmentos (`RAG_K`), candidatos de cada búsqueda,
 nivel de razonamiento, tiempo de espera y longitud máxima de la respuesta de Gemini.
 
+**Respuestas consistentes.** La búsqueda es determinista (la misma pregunta recupera
+siempre los mismos fragmentos). Para que Gemini también responda igual, se envía una
+semilla fija (`GEMINI_SEED`, por defecto 42); los modelos flash-lite no permiten cambiar
+la temperatura. Además, cada respuesta se guarda en memoria durante la sesión
+(`RAG_CACHE_RESPUESTAS`): repetir la consulta devuelve la misma respuesta al instante,
+sin gastar cuota. Si cambian los PDF, cambian los fragmentos y la respuesta se regenera.
+
+**Tiempo de carga.** Al iniciar se carga PyTorch y el modelo de embeddings (unos 15–20 s
+en un equipo típico). El modelo se lee del disco sin consultar internet si ya fue
+descargado, y la carga ocurre en segundo plano: en consola se puede escribir la primera
+consulta de inmediato, y la web muestra una pantalla de carga.
+
 ## Estructura
 
 ```
