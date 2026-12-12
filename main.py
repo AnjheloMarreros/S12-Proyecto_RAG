@@ -36,6 +36,12 @@ BONO_ENTIDAD_FUSION = 0.004   # ≈ subir unos pocos puestos en el ranking RRF
 PESO_ENTIDAD_LEXICO = 0.5
 MAX_TOKENS_ENTIDAD = 3
 
+# Pesos de la fusión RRF. Con evaluar.py, un peso léxico de 1.5 dejaba fuera
+# fragmentos que la búsqueda vectorial ponía en primer lugar; 1.0 (RRF estándar) acierta más.
+PESO_DENSO = 1.0
+PESO_LEXICO = 1.0
+RRF_K = 60
+
 MODELOS_GEMINI = (
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
@@ -46,7 +52,7 @@ K_DENSO = max(10, int(os.getenv("RAG_DENSE_K", "15")))
 K_LEXICO = max(10, int(os.getenv("RAG_LEXICAL_K", "20")))
 NIVEL_PENSAMIENTO = os.getenv("GEMINI_THINKING_LEVEL", "low").strip().lower()
 TIMEOUT_GEMINI = max(10, int(os.getenv("GEMINI_TIMEOUT_SECONDS", "45")))
-MAX_TOKENS_RESPUESTA = max(128, int(os.getenv("GEMINI_MAX_OUTPUT_TOKENS", "512")))
+MAX_TOKENS_RESPUESTA = max(128, int(os.getenv("GEMINI_MAX_OUTPUT_TOKENS", "1024")))
 
 MODELOS_ENFRIAMIENTO = {}
 
@@ -314,7 +320,7 @@ def recuperar_documentos_hibrido(vectorstore, documentos_corpus, indice_lexico, 
     for rango, documento in enumerate(resultados_densos, start=1):
         indice = indice_lexico.posiciones.get(clave_documento(documento))
         if indice is not None:
-            puntuaciones_fusionadas[indice] = puntuaciones_fusionadas.get(indice, 0.0) + 1.0 / (60 + rango)
+            puntuaciones_fusionadas[indice] = puntuaciones_fusionadas.get(indice, 0.0) + PESO_DENSO / (RRF_K + rango)
             rango_denso[indice] = rango
 
     resultados_lexicos = []
@@ -330,7 +336,7 @@ def recuperar_documentos_hibrido(vectorstore, documentos_corpus, indice_lexico, 
 
     resultados_lexicos.sort(key=lambda elemento: elemento[0], reverse=True)
     for rango, (score, indice) in enumerate(resultados_lexicos[:K_LEXICO], start=1):
-        puntuaciones_fusionadas[indice] = puntuaciones_fusionadas.get(indice, 0.0) + 1.5 / (60 + rango)
+        puntuaciones_fusionadas[indice] = puntuaciones_fusionadas.get(indice, 0.0) + PESO_LEXICO / (RRF_K + rango)
         rango_lexico[indice] = rango
 
     # Bono pequeño (comparable a un buen rango RRF) solo para fragmentos que ya
