@@ -1,9 +1,12 @@
+import hashlib
+import json
 import math
 import os
 import re
 import time
 import unicodedata
 from collections import Counter
+from dataclasses import dataclass
 from time import perf_counter
 from dotenv import load_dotenv
 from langchain_community.document_loaders import DirectoryLoader, PyPDFLoader
@@ -19,6 +22,19 @@ load_dotenv()
 
 CARPETA_DATOS = "datos"
 CARPETA_DB_VC = "bd_vectorial"
+ARCHIVO_HUELLA = "huella.json"
+
+# El modelo de embeddings solo lee 128 tokens (~500 caracteres en español):
+# fragmentos más largos se truncan y su final no influye en la búsqueda vectorial.
+MODELO_EMBEDDINGS = "paraphrase-multilingual-MiniLM-L12-v2"
+CHUNK_SIZE = 500
+CHUNK_OVERLAP = 100
+
+# Bonos para fragmentos que contienen la "entidad" de la pregunta (p. ej. "consumo de agua").
+# Deben ser comparables a los puntajes RRF (~0.016 por lista) y no dominar la búsqueda.
+BONO_ENTIDAD_FUSION = 0.004   # ≈ subir unos pocos puestos en el ranking RRF
+PESO_ENTIDAD_LEXICO = 0.5
+MAX_TOKENS_ENTIDAD = 3
 
 MODELOS_GEMINI = (
     "gemini-3.5-flash-lite",
@@ -42,6 +58,16 @@ STOPWORDS = {
     "quiero", "puedo", "debo", "saber", "hacer", "tengo", "presentar",
     "poner", "solicitar", "decir", "pasar", "paso", "tramitar", "cobran",
     "vence", "pagar", "saber", "donde", "cuanto", "porque",
+    "me", "le", "les", "ya", "hay", "ha", "han", "fue", "son", "ser", "muy",
+    "mucho", "mucha", "muchos", "este", "ese", "esa", "eso", "mis", "tan",
+    "hago",
+}
+
+# Palabras que no sirven para identificar la "entidad" de la pregunta,
+# aunque sí pueden ser útiles en la búsqueda léxica general.
+IGNORAR_EN_ENTIDAD = STOPWORDS | {
+    "mes", "pasa", "pasan", "marca", "llego", "alta", "alto", "elevado",
+    "muy", "ultimo", "ultima", "actual", "nuevo", "nueva",
 }
 
 SINONIMOS = {
@@ -67,6 +93,41 @@ SINONIMOS = {
     "silencio_administrativo": {"sap", "silencio_positivo", "aprobacion_ficta", "san", "silencio_negativo"},
 }
 
+
+def construir_grupos_sinonimos(sinonimos):
+    """Convierte SINONIMOS en grupos bidireccionales de términos.
+
+    En SINONIMOS el guion bajo representa un espacio ("luz_del_sur" -> "luz del sur"),
+    porque el tokenizador separa por cualquier carácter que no sea letra o número.
+    Cada grupo incluye la clave y sus valores, de modo que cualquiera de ellos
+    (p. ej. "cobro") activa a los demás (p. ej. "facturacion", "recibo").
+    """
+    grupos = []
+    for clave, valores in sinonimos.items():
+        terminos = {t.replace("_", " ") for t in ({clave} | set(valores))}
+        grupos.append(frozenset(terminos))
+    return grupos
+
+
+GRUPOS_SINONIMOS = construir_grupos_sinonimos(SINONIMOS)
+
+
+def termino_en_texto(termino, tokens, texto_tokens):
+    """Comprueba si un término (palabra o frase) aparece en un texto ya tokenizado.
+
+    tokens: conjunto de palabras del texto.
+    texto_tokens: palabras del texto unidas por espacios y rodeadas de espacios.
+    """
+    if " " in termino:
+        return f" {termino} " in texto_tokens
+    return termino in tokens
+
+
+def idf_termino(termino, idf):
+    palabras = termino.split()
+    return sum(idf.get(p, 1.0) for p in palabras) / len(palabras)
+
+
 def normalizar(texto):
     """Pasa texto a minúsculas, elimina tildes y conserva letras/números."""
     texto = unicodedata.normalize("NFD", str(texto).lower())
@@ -79,14 +140,17 @@ def tokenizar(texto):
 
 
 def extraer_entidad_servicio_basico(pregunta):
-    """Extrae entidades relacionadas con servicios básicos (agua/luz) y tipos de reclamo."""
+    """Extrae lo que acompaña a un marcador ("consumo de agua", "medidor de luz").
+
+    Solo conserva palabras con contenido (sin artículos, preposiciones ni palabras
+    vacías como "de", "es", "muy", "este") y como máximo MAX_TOKENS_ENTIDAD.
+    """
     tokens = tokenizar(pregunta)
     marcadores = {"consumo", "factura", "medidor", "suministro"}
     conectores_finales = {
         "en", "por", "para", "cerca", "sobre", "durante", "donde",
         "cuando", "que", "como", "pasa", "pasan", "esta", "estan",
     }
-    articulos = {"el", "la", "los", "las", "un", "una"}
 
     for indice, token in enumerate(tokens):
         if token not in marcadores:
@@ -95,9 +159,11 @@ def extraer_entidad_servicio_basico(pregunta):
         for siguiente in tokens[indice + 1:indice + 8]:
             if siguiente in conectores_finales:
                 break
+            if siguiente in IGNORAR_EN_ENTIDAD or len(siguiente) <= 2:
+                continue
             nombre.append(siguiente)
-        while nombre and nombre[0] in articulos:
-            nombre.pop(0)
+            if len(nombre) >= MAX_TOKENS_ENTIDAD:
+                break
         if nombre:
             return tuple(nombre)
     return tuple()
@@ -132,14 +198,26 @@ def cargar_corpus(vectorstore):
     return documentos
 
 
+@dataclass
+class IndiceLexico:
+    """Datos del corpus que se calculan una sola vez al iniciar (no en cada consulta)."""
+    tokens: list          # conjunto de palabras de cada fragmento
+    textos: list          # palabras de cada fragmento unidas por espacios (" a b c ")
+    posiciones: dict      # clave_documento -> índice en el corpus
+    idf: dict             # palabra -> IDF
+
+
 def crear_indice_lexico(documentos):
-    """Precalcula tokens e IDF una sola vez al iniciar el programa."""
+    """Precalcula tokens, textos normalizados, posiciones e IDF al iniciar el programa."""
     tokens_documentos = []
+    textos_documentos = []
     frecuencia_documentos = Counter()
 
     for documento in documentos:
-        tokens = set(tokenizar(documento.page_content))
+        lista_tokens = tokenizar(documento.page_content)
+        tokens = set(lista_tokens)
         tokens_documentos.append(tokens)
+        textos_documentos.append(" " + " ".join(lista_tokens) + " ")
         frecuencia_documentos.update(tokens)
 
     cantidad = max(1, len(documentos))
@@ -147,71 +225,106 @@ def crear_indice_lexico(documentos):
         token: math.log((cantidad + 1) / (frecuencia + 1)) + 1.0
         for token, frecuencia in frecuencia_documentos.items()
     }
-    return tokens_documentos, idf
+    posiciones = {clave_documento(doc): i for i, doc in enumerate(documentos)}
+    return IndiceLexico(
+        tokens=tokens_documentos,
+        textos=textos_documentos,
+        posiciones=posiciones,
+        idf=idf,
+    )
 
 
-def puntuar_documento_lexico(pregunta, texto_normalizado, tokens_documento, idf, entidad_geo=()):
-    """Puntúa coincidencias exactas, sinónimos y entidades geográficas."""
-    tokens_pregunta = {
-        token for token in tokenizar(pregunta)
-        if token not in STOPWORDS and len(token) > 2
-    }
+@dataclass
+class ConsultaLexica:
+    """Datos de la pregunta que se calculan una vez por consulta."""
+    tokens: set
+    grupos_sinonimos: list    # (grupo, términos del grupo que ya están en la pregunta)
+    entidad: tuple
+    pide_derecho: bool
+    pide_plazo: bool
+    pide_reclamo: bool
 
+
+def preparar_consulta_lexica(pregunta):
+    lista_tokens = tokenizar(pregunta)
+    tokens_todos = set(lista_tokens)
+    texto_pregunta = " " + " ".join(lista_tokens) + " "
+    tokens = {t for t in tokens_todos if t not in STOPWORDS and len(t) > 2}
+
+    grupos = []
+    for grupo in GRUPOS_SINONIMOS:
+        en_pregunta = {t for t in grupo if termino_en_texto(t, tokens_todos, texto_pregunta)}
+        if en_pregunta:
+            grupos.append((grupo, en_pregunta))
+
+    pregunta_normalizada = normalizar(pregunta)
+    return ConsultaLexica(
+        tokens=tokens,
+        grupos_sinonimos=grupos,
+        entidad=extraer_entidad_servicio_basico(pregunta),
+        pide_derecho=any(x in pregunta_normalizada for x in ("derecho", "tu derecho", "cual es mi")),
+        pide_plazo=any(x in pregunta_normalizada for x in ("plazo", "tiempo", "tiempo limite", "vence")),
+        pide_reclamo=any(x in pregunta_normalizada for x in ("reclamo", "queja", "presentar")),
+    )
+
+
+def puntuar_documento_lexico(consulta, texto_documento, tokens_documento, idf):
+    """Puntúa coincidencias exactas, sinónimos (en ambos sentidos) y la entidad de la pregunta."""
     puntuacion = 0.0
-    for token in tokens_pregunta:
+    for token in consulta.tokens:
         if token in tokens_documento:
             puntuacion += 1.8 * idf.get(token, 1.0)
 
-        coincidencias = SINONIMOS.get(token, set()).intersection(tokens_documento)
+    # Sinónimos: si la pregunta dice "cobro", también cuentan "facturacion", "recibo", etc.
+    for grupo, en_pregunta in consulta.grupos_sinonimos:
+        coincidencias = [
+            t for t in grupo
+            if t not in en_pregunta and termino_en_texto(t, tokens_documento, texto_documento)
+        ]
         if coincidencias:
-            puntuacion += 0.65 * max(idf.get(t, 1.0) for t in coincidencias)
+            puntuacion += 0.65 * max(idf_termino(t, idf) for t in coincidencias)
 
-    if entidad_geo and all(token in tokens_documento for token in entidad_geo):
-        puntuacion += 100.0 + sum(idf.get(token, 1.0) for token in entidad_geo)
+    entidad = consulta.entidad
+    if entidad and all(token in tokens_documento for token in entidad):
+        puntuacion += PESO_ENTIDAD_LEXICO * sum(idf.get(token, 1.0) for token in entidad)
 
-    pregunta_normalizada = normalizar(pregunta)
-    pregunta_pide_derecho = any(x in pregunta_normalizada for x in ("derecho", "tu derecho", "cual es mi"))
-    pregunta_pide_plazo = any(x in pregunta_normalizada for x in ("plazo", "tiempo", "tiempo limite", "vence"))
-    pregunta_pide_reclamo = any(x in pregunta_normalizada for x in ("reclamo", "queja", "presentar"))
-
-    if pregunta_pide_derecho and "suministro" in texto_normalizado:
+    if consulta.pide_derecho and "suministro" in texto_documento:
         puntuacion += 1.5
-    if pregunta_pide_plazo and any(x in texto_normalizado for x in ("30 dias", "60 dias", "plazo legal")):
+    if consulta.pide_plazo and any(x in texto_documento for x in ("30 dias", "60 dias", "plazo legal")):
         puntuacion += 1.5
-    if pregunta_pide_reclamo and ("por escrito" in texto_normalizado or "formal" in texto_normalizado):
+    if consulta.pide_reclamo and ("por escrito" in texto_documento or "formal" in texto_documento):
         puntuacion += 1.0
 
     return puntuacion
 
 
-def recuperar_documentos_hibrido(vectorstore, documentos_corpus, tokens_corpus, idf, pregunta):
+def recuperar_documentos_hibrido(vectorstore, documentos_corpus, indice_lexico, pregunta):
     resultados_densos = []
     try:
         resultados_densos = vectorstore.similarity_search(pregunta, k=K_DENSO)
     except Exception as error:
         print(f"[Aviso] Falló la búsqueda vectorial; se usará búsqueda léxica: {error}")
 
-    posiciones = {clave_documento(doc): i for i, doc in enumerate(documentos_corpus)}
     puntuaciones_fusionadas = {}
     rango_denso = {}
     rango_lexico = {}
-    entidad_servicio = extraer_entidad_servicio_basico(pregunta)
+    consulta = preparar_consulta_lexica(pregunta)
+    entidad_servicio = consulta.entidad
 
     for rango, documento in enumerate(resultados_densos, start=1):
-        indice = posiciones.get(clave_documento(documento))
+        indice = indice_lexico.posiciones.get(clave_documento(documento))
         if indice is not None:
             puntuaciones_fusionadas[indice] = puntuaciones_fusionadas.get(indice, 0.0) + 1.0 / (60 + rango)
             rango_denso[indice] = rango
 
-    normalizados = [normalizar(doc.page_content) for doc in documentos_corpus]
     resultados_lexicos = []
     indices_entidad = []
 
-    for indice, (texto, tokens) in enumerate(zip(normalizados, tokens_corpus)):
+    for indice, (texto, tokens) in enumerate(zip(indice_lexico.textos, indice_lexico.tokens)):
         coincide_entidad = bool(entidad_servicio) and all(token in tokens for token in entidad_servicio)
         if coincide_entidad:
             indices_entidad.append(indice)
-        score = puntuar_documento_lexico(pregunta, texto, tokens, idf, entidad_servicio)
+        score = puntuar_documento_lexico(consulta, texto, tokens, indice_lexico.idf)
         if score > 0:
             resultados_lexicos.append((score, indice))
 
@@ -220,9 +333,11 @@ def recuperar_documentos_hibrido(vectorstore, documentos_corpus, tokens_corpus, 
         puntuaciones_fusionadas[indice] = puntuaciones_fusionadas.get(indice, 0.0) + 1.5 / (60 + rango)
         rango_lexico[indice] = rango
 
-    if indices_entidad:
-        for indice in indices_entidad:
-            puntuaciones_fusionadas[indice] = puntuaciones_fusionadas.get(indice, 0.0) + 1.0
+    # Bono pequeño (comparable a un buen rango RRF) solo para fragmentos que ya
+    # aparecieron en alguna de las dos búsquedas; así no se cuelan fragmentos irrelevantes.
+    for indice in indices_entidad:
+        if indice in puntuaciones_fusionadas:
+            puntuaciones_fusionadas[indice] += BONO_ENTIDAD_FUSION
 
     if not puntuaciones_fusionadas:
         return [], []
@@ -267,22 +382,93 @@ def preparar_documentos_contexto(documentos):
     return preparados
 
 
+def listar_pdfs_con_hash():
+    """Devuelve [[ruta relativa a 'datos', sha256], ...] ordenado por ruta."""
+    archivos = []
+    for raiz, _, nombres in os.walk(CARPETA_DATOS):
+        for nombre in nombres:
+            if nombre.lower().endswith(".pdf"):
+                ruta = os.path.join(raiz, nombre)
+                with open(ruta, "rb") as archivo:
+                    contenido = hashlib.sha256(archivo.read()).hexdigest()
+                relativa = os.path.relpath(ruta, CARPETA_DATOS).replace("\\", "/")
+                archivos.append([relativa, contenido])
+    archivos.sort()
+    return archivos
+
+
+def pdfs_duplicados(archivos):
+    """Rutas relativas de PDF cuyo contenido es idéntico a otro ya listado."""
+    vistos = set()
+    duplicados = set()
+    for relativa, contenido in archivos:
+        if contenido in vistos:
+            duplicados.add(relativa)
+        vistos.add(contenido)
+    return duplicados
+
+
+def calcular_huella(archivos):
+    """Identifica los PDF de 'datos' (nombre + contenido) y la configuración del índice.
+
+    Si cambia algún PDF o la configuración de fragmentación/embeddings, la huella
+    cambia y el índice FAISS se vuelve a construir.
+    """
+    return {
+        "modelo_embeddings": MODELO_EMBEDDINGS,
+        "embeddings_normalizados": True,
+        "chunk_size": CHUNK_SIZE,
+        "chunk_overlap": CHUNK_OVERLAP,
+        "archivos": archivos,
+    }
+
+
+def leer_huella_guardada():
+    ruta = os.path.join(CARPETA_DB_VC, ARCHIVO_HUELLA)
+    try:
+        with open(ruta, encoding="utf-8") as archivo:
+            return json.load(archivo)
+    except (OSError, ValueError):
+        return None
+
+
+def guardar_huella(huella):
+    ruta = os.path.join(CARPETA_DB_VC, ARCHIVO_HUELLA)
+    with open(ruta, "w", encoding="utf-8") as archivo:
+        json.dump(huella, archivo, ensure_ascii=False, indent=2)
+
+
 def inicializar_base_conocimiento():
-    """Carga FAISS si existe; de lo contrario procesa los PDF y crea el índice."""
+    """Carga FAISS si está al día con los PDF; si no, procesa los PDF y crea el índice."""
     print("Inicializando modelo de embeddings...")
     embeddings = HuggingFaceEmbeddings(
-        model_name="paraphrase-multilingual-MiniLM-L12-v2"
+        model_name=MODELO_EMBEDDINGS,
+        # Vectores de longitud 1: la distancia L2 de FAISS equivale a usar similitud coseno.
+        encode_kwargs={"normalize_embeddings": True},
     )
 
-    if os.path.isdir(CARPETA_DB_VC):
-        return FAISS.load_local(
-            CARPETA_DB_VC,
-            embeddings,
-            allow_dangerous_deserialization=True,
-        )
+    existe_indice = os.path.isfile(os.path.join(CARPETA_DB_VC, "index.faiss"))
 
     if not os.path.isdir(CARPETA_DATOS):
+        if existe_indice:
+            print(f"[Aviso] No existe '{CARPETA_DATOS}'; se usará el índice guardado sin verificarlo.")
+            return FAISS.load_local(
+                CARPETA_DB_VC,
+                embeddings,
+                allow_dangerous_deserialization=True,
+            )
         raise FileNotFoundError(f"No existe la carpeta de documentos: '{CARPETA_DATOS}'.")
+
+    archivos = listar_pdfs_con_hash()
+    huella = calcular_huella(archivos)
+    if existe_indice:
+        if leer_huella_guardada() == huella:
+            return FAISS.load_local(
+                CARPETA_DB_VC,
+                embeddings,
+                allow_dangerous_deserialization=True,
+            )
+        print("Los documentos o la configuración cambiaron: se reconstruirá la base vectorial.")
 
     print(f"Procesando documentos PDF de la carpeta '{CARPETA_DATOS}'...")
     loader_pdf = DirectoryLoader(
@@ -293,19 +479,29 @@ def inicializar_base_conocimiento():
     )
     documentos_pdf = loader_pdf.load()
 
-    documentos = documentos_pdf
+    # Un mismo PDF copiado con otro nombre duplicaría fragmentos y ocuparía
+    # varios de los K espacios de contexto con el mismo texto.
+    duplicados = pdfs_duplicados(archivos)
+    for relativa in sorted(duplicados):
+        print(f"[Aviso] Se omite '{relativa}': su contenido es idéntico a otro PDF.")
+    documentos = [
+        doc for doc in documentos_pdf
+        if os.path.relpath(str(doc.metadata.get("source", "")), CARPETA_DATOS).replace("\\", "/")
+        not in duplicados
+    ]
 
     if not documentos:
         raise FileNotFoundError(
             f"No se encontraron archivos PDF en '{CARPETA_DATOS}'."
         )
 
-    splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
+    splitter = RecursiveCharacterTextSplitter(chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP)
     fragmentos = splitter.split_documents(documentos)
 
     print(f"Se generaron {len(fragmentos)} fragmentos. Creando la base vectorial...")
     vectorstore = FAISS.from_documents(fragmentos, embeddings)
     vectorstore.save_local(CARPETA_DB_VC)
+    guardar_huella(huella)
     print("Base de datos vectorial guardada correctamente.")
     return vectorstore
 
@@ -477,7 +673,7 @@ def iniciar_asistente():
     vectorstore = inicializar_base_conocimiento()
 
     documentos_corpus = cargar_corpus(vectorstore)
-    tokens_corpus, idf = crear_indice_lexico(documentos_corpus)
+    indice_lexico = crear_indice_lexico(documentos_corpus)
 
     prompt = crear_prompt()
     cadenas_modelos = crear_cadenas_modelos(prompt)
@@ -502,8 +698,7 @@ def iniciar_asistente():
             documentos, _ = recuperar_documentos_hibrido(
                 vectorstore,
                 documentos_corpus,
-                tokens_corpus,
-                idf,
+                indice_lexico,
                 pregunta,
             )
             if not documentos:

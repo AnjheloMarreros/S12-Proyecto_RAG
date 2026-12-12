@@ -6,7 +6,7 @@
   <table>
     <tr><th style="width:35%">Componente</th><th>Configuración</th></tr>
     <tr><td>Carga de documentos</td><td>DirectoryLoader + PyPDFLoader</td></tr>
-    <tr><td>Fragmentación</td><td>RecursiveCharacterTextSplitter (1000 / 200)</td></tr>
+    <tr><td>Fragmentación</td><td>RecursiveCharacterTextSplitter ({{ rag.CHUNK_SIZE }} / {{ rag.CHUNK_OVERLAP }})</td></tr>
     <tr><td>Embeddings</td><td>paraphrase-multilingual-MiniLM-L12-v2</td></tr>
     <tr><td>Base vectorial</td><td>FAISS</td></tr>
     <tr><td>Recuperación</td><td>Híbrida: densa (K={{ rag.K_DENSO }}) + léxica (K={{ rag.K_LEXICO }}), fusión RRF</td></tr>
